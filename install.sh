@@ -1,60 +1,95 @@
 #!/bin/bash
 
-# رنگ‌بندی منو (استایل YSGUARD)
+# رنگ‌بندی منو
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[0;33m'
 BLUE='\033[0;34m'
 NC='\033[0m'
 
-# بررسی دسترسی Root
-if [[ $EUID -ne 0 ]]; then
-   echo -e "${RED}لطفاً اسکریپت را با دسترسی root اجرا کنید.${NC}"
-   exit 1
-fi
-
-# منوی اصلی
-show_menu() {
+# توابع کمکی
+show_header() {
     clear
     echo -e "${BLUE}======================================${NC}"
-    echo -e "${GREEN}      HY-TUNNEL MANAGER (v1.0)       ${NC}"
+    echo -e "${GREEN}      HY-TUNNEL PRO MANAGER (v1.0)    ${NC}"
     echo -e "${BLUE}======================================${NC}"
-    echo -e "1) نصب و پیکربندی سرور (خارج)"
-    echo -e "2) نصب و پیکربندی کلاینت (ایران)"
-    echo -e "3) مشاهده وضعیت سرویس‌ها"
-    echo -e "4) حذف کامل سرویس‌ها"
-    echo -e "5) خروج"
-    echo -e "${BLUE}--------------------------------------${NC}"
-    read -p "انتخاب شما: " choice
 }
 
-# تابع نصب ایران (کلاینت + Gost)
-install_iran() {
-    echo -e "${YELLOW}در حال نصب پیش‌نیازها...${NC}"
-    apt update && apt install -y wget curl tar net-tools
+# بهینه‌سازی سیستم
+optimize_speed() {
+    echo -e "${YELLOW}در حال بهینه‌سازی سرعت (BBR)...${NC}"
+    if ! grep -q "net.core.default_qdisc=fq" /etc/sysctl.conf; then
+        echo "net.core.default_qdisc=fq" >> /etc/sysctl.conf
+        echo "net.ipv4.tcp_congestion_control=bbr" >> /etc/sysctl.conf
+        sysctl -p
+    fi
+}
 
-    # دریافت اطلاعات
-    read -p "آی‌پی سرور خارج: " remote_ip
-    read -p "رمز عبور هیستریا: " hy_pass
-    read -p "پورت‌های مورد نظر (با فاصله جدا کنید، مثلاً 8485 2096): " ports
+# نصب باینری‌ها
+install_binaries() {
+    echo -e "${YELLOW}در حال نصب باینری‌های مورد نیاز...${NC}"
+    # Hysteria 2
+    wget -q https://github.com/apernet/hysteria/releases/latest/download/hysteria-linux-amd64 -O /usr/local/bin/hysteria
+    chmod +x /usr/local/bin/hysteria
 
-    # --- تنظیم سرویس udp2raw ایران ---
-    # این باعث میشه بعد از ریست هم udp2raw خودش بالا بیاد
-    cat <<EOF > /etc/systemd/system/udp2raw-client.service
+    # Gost
+    wget -qO- https://github.com/ginuerzh/gost/releases/download/v2.11.5/gost-linux-amd64-2.11.5.gz | gunzip > /usr/local/bin/gost
+    chmod +x /usr/local/bin/gost
+
+    # udp2raw (نسخه پیشنهادی)
+    # ملاحظه: اینجا باید لینک مستقیم به باینری udp2raw خودت را بگذاری
+    # فعلاً فرض بر این است که فایل در مسیر هست یا باید دانلود شود
+}
+
+# --- بخش سرور خارج ---
+setup_outside() {
+    read -p "رمز عبور برای تونل (Password): " hy_pass
+    read -p "پورت UDP برای udp2raw (مثلاً 8888): " udp_port
+
+    # کانفیگ هیستریا سرور
+    cat <<EOF > /etc/hysteria.yaml
+listen: :4444
+auth: $hy_pass
+tls:
+  cert: /root/cert.pem
+  key: /root/key.pem
+EOF
+    # (نکته: باید سرتیفیکیت در مسیر باشد یا Self-signed ساخته شود)
+
+    # سرویس‌دهی
+    cat <<EOF > /etc/systemd/system/hy-server.service
 [Unit]
-Description=udp2raw Client Service
 After=network.target
-
 [Service]
-ExecStart=/usr/local/bin/udp2raw -c -l 127.0.0.1:4444 -r $remote_ip:8888 -k "password" --raw-mode faketcp
+ExecStart=/usr/local/bin/hysteria server -c /etc/hysteria.yaml
 Restart=always
-User=root
-
 [Install]
 WantedBy=multi-user.target
 EOF
 
-    # --- تنظیم سرویس Hysteria کلاینت ---
+    systemctl daemon-reload
+    systemctl enable --now hy-server
+    echo -e "${GREEN}سرور خارج با موفقیت راه اندازی شد.${NC}"
+}
+
+# --- بخش سرور ایران ---
+setup_iran() {
+    read -p "آی‌پی سرور خارج: " remote_ip
+    read -p "رمز عبور تونل (همانی که در خارج زدید): " hy_pass
+    read -p "پورت‌های مورد نظر (مثلاً 8485 2096 8080): " ports
+
+    # سرویس udp2raw ایران
+    cat <<EOF > /etc/systemd/system/udp2raw-client.service
+[Unit]
+After=network.target
+[Service]
+ExecStart=/usr/local/bin/udp2raw -c -l 127.0.0.1:4444 -r $remote_ip:8888 -k "password" --raw-mode faketcp
+Restart=always
+[Install]
+WantedBy=multi-user.target
+EOF
+
+    # کانفیگ هیستریا کلاینت (Socks5)
     cat <<EOF > /root/client.yaml
 server: 127.0.0.1:4444
 auth: $hy_pass
@@ -67,19 +102,15 @@ EOF
 
     cat <<EOF > /etc/systemd/system/hy-client.service
 [Unit]
-Description=Hysteria Client Service
 After=network.target udp2raw-client.service
-
 [Service]
 ExecStart=/usr/local/bin/hysteria client -c /root/client.yaml
 Restart=always
-User=root
-
 [Install]
 WantedBy=multi-user.target
 EOF
 
-    # --- تنظیم سرویس Gost برای پورت‌های نامنظم ---
+    # سرویس Gost (برای پورت‌های نامنظم)
     GOST_ARGS=""
     for p in $ports; do
         GOST_ARGS="$GOST_ARGS -L=tcp://:$p/127.0.0.1:$p"
@@ -87,36 +118,37 @@ EOF
 
     cat <<EOF > /etc/systemd/system/gost.service
 [Unit]
-Description=Gost Port Forwarder
 After=network.target hy-client.service
-
 [Service]
 ExecStart=/usr/local/bin/gost $GOST_ARGS -F=socks5://127.0.0.1:5555
 Restart=always
-User=root
-
 [Install]
 WantedBy=multi-user.target
 EOF
 
-    # فعال‌سازی همه سرویس‌ها
     systemctl daemon-reload
     systemctl enable --now udp2raw-client hy-client gost
-    echo -e "${GREEN}نصب با موفقیت انجام شد و سرویس‌ها بعد از ریست خودکار اجرا می‌شوند.${NC}"
-    read -p "اینتر بزنید..."
+    echo -e "${GREEN}سرور ایران با موفقیت راه اندازی شد.${NC}"
 }
 
-# اجرای منو
-while true; do
-    show_menu
-    case $choice in
-        1) # تابع نصب خارج را اینجا اضافه کن
+# منوی اصلی
+main_menu() {
+    show_header
+    echo -e "1) نصب و راه اندازی سرور (خارج)"
+    echo -e "2) نصب و راه اندازی کلاینت (ایران)"
+    echo -e "3) وضعیت سرویس‌ها"
+    echo -e "4) حذف کامل"
+    echo -e "0) خروج"
+    read -p "انتخاب کنید: " opt
+
+    case $opt in
+        1) optimize_speed; install_binaries; setup_outside ;;
+        2) optimize_speed; install_binaries; setup_iran ;;
+        3) systemctl status udp2raw-client hy-client gost hy-server ;;
+        4) # کدهای حذف سرویس‌ها
            ;;
-        2) install_iran ;;
-        3) systemctl status udp2raw-client hy-client gost ;;
-        4) # تابع حذف
-           ;;
-        5) exit 0 ;;
-        *) echo -e "${RED}گزینه نامعتبر!${NC}" ;;
+        0) exit ;;
     esac
-done
+}
+
+main_menu
