@@ -7,29 +7,31 @@ YELLOW='\033[0;33m'
 BLUE='\033[0;34m'
 NC='\033[0m'
 
-show_menu() {
+# Check Root
+if [[ $EUID -ne 0 ]]; then
+   echo -e "${RED}Lotfan ba dasterasi root ejra konid (sudo -i).${NC}"
+   exit 1
+fi
+
+# Function: Header
+show_header() {
     clear
     echo -e "${BLUE}======================================${NC}"
-    echo -e "${GREEN}      HY-TUNNEL MANAGER (v1.0)       ${NC}"
+    echo -e "${GREEN}      HYS TUNNEL MANAGER (v1.0)       ${NC}"
     echo -e "${BLUE}======================================${NC}"
-    echo -e "1) Nasb Server (KHAREJ)"
-    echo -e "2) Nasb Client (IRAN)"
-    echo -e "3) Check Status (Vaziat)"
-    echo -e "4) Hazf Service (Uninstall)"
-    echo -e "5) Exit (Khorooj)"
-    echo -e "${BLUE}--------------------------------------${NC}"
-    read -p "Lotfan entekhab konid [1-5]: " choice
 }
 
+# Function: Install Iran (Client)
 install_iran() {
+    show_header
     echo -e "${YELLOW}Dar hal-e nasb-e pishniaz ha...${NC}"
     apt update && apt install -y wget curl tar net-tools
 
     read -p "IP Kharej ro vared konid: " remote_ip
     read -p "Password-e Hysteria: " hy_pass
-    read -p "Port haye mored nazar (ba fasele, mesle: 8485 2096): " ports
+    read -p "Port haye mored nazar (mesle: 8485 2096): " ports
 
-    # 1. Setup udp2raw Client Service
+    # 1. udp2raw Service
     cat <<EOF > /etc/systemd/system/udp2raw-client.service
 [Unit]
 Description=udp2raw Client Service
@@ -44,7 +46,7 @@ User=root
 WantedBy=multi-user.target
 EOF
 
-    # 2. Setup Hysteria Client Config
+    # 2. Hysteria Config & Service
     cat <<EOF > /root/client.yaml
 server: 127.0.0.1:4444
 auth: $hy_pass
@@ -55,7 +57,6 @@ socks5:
   listen: 127.0.0.1:5555
 EOF
 
-    # 3. Setup Hysteria Client Service
     cat <<EOF > /etc/systemd/system/hy-client.service
 [Unit]
 Description=Hysteria Client Service
@@ -70,7 +71,7 @@ User=root
 WantedBy=multi-user.target
 EOF
 
-    # 4. Setup Gost Service (Multi-Port)
+    # 3. Gost Multi-Port Service
     GOST_ARGS=""
     for p in $ports; do
         GOST_ARGS="$GOST_ARGS -L=tcp://:$p/127.0.0.1:$p"
@@ -92,20 +93,53 @@ EOF
 
     systemctl daemon-reload
     systemctl enable --now udp2raw-client hy-client gost
-    echo -e "${GREEN}Nasb tamom shod! Tunnel ba movafaghiat bala amad.${NC}"
+    echo -e "${GREEN}Nasb tamom shod va tunnel bala amad!${NC}"
     read -p "Enter bezanid baraye bargasht be menu..."
 }
 
-# Inja Baghiye Tavabe (nasb kharej, status, etc) ezafe mishan...
+# Function: Status
+check_status() {
+    show_header
+    echo -e "${YELLOW}Vaziat-e Service ha:${NC}"
+    systemctl status udp2raw-client hy-client gost --no-pager
+    read -p "Enter bezanid baraye bargasht be menu..."
+}
 
+# Main Menu Logic
 while true; do
-    show_menu
+    show_header
+    echo -e "1) Nasb Server (Kharej)"
+    echo -e "2) Nasb Client (Iran)"
+    echo -e "3) Check Status"
+    echo -e "4) Uninstall All"
+    echo -e "5) Exit"
+    echo -e "${BLUE}--------------------------------------${NC}"
+    read -p "Lotfan entekhab konid: " choice
+
     case $choice in
-        1) # install_kharej (Logic-e server) ;;
-        2) install_iran ;;
-        3) systemctl status udp2raw-client hy-client gost ;;
-        4) # uninstall_logic ;;
-        5) exit 0 ;;
-        *) echo -e "${RED}Gozine eshtebah!${NC}" ; sleep 2 ;;
+        1)
+            echo "Bakhsh-e Kharej be zoodi ezafe mishavad..."
+            sleep 2
+            ;;
+        2)
+            install_iran
+            ;;
+        3)
+            check_status
+            ;;
+        4)
+            systemctl stop udp2raw-client hy-client gost
+            systemctl disable udp2raw-client hy-client gost
+            rm /etc/systemd/system/gost.service /etc/systemd/system/hy-client.service /etc/systemd/system/udp2raw-client.service
+            echo -e "${RED}Service ha pak shodand.${NC}"
+            sleep 2
+            ;;
+        5)
+            exit 0
+            ;;
+        *)
+            echo -e "${RED}Gozine eshtebah!${NC}"
+            sleep 2
+            ;;
     esac
 done
